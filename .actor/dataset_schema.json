@@ -7,10 +7,10 @@
       "transformation": {
         "fields": [
           "title",
-          "company",
-          "location",
-          "date_posted",
-          "description_text",
+          "companyName",
+          "locationText",
+          "postedDatePhrase",
+          "profession",
           "url"
         ]
       },
@@ -21,20 +21,20 @@
             "label": "Job Title",
             "format": "text"
           },
-          "company": {
+          "companyName": {
             "label": "Company",
             "format": "text"
           },
-          "location": {
+          "locationText": {
             "label": "Location",
             "format": "text"
           },
-          "date_posted": {
+          "postedDatePhrase": {
             "label": "Posted",
             "format": "text"
           },
-          "description_text": {
-            "label": "Description",
+          "profession": {
+            "label": "Profession",
             "format": "text"
           },
           "url": {

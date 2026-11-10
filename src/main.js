@@ -1,168 +1,236 @@
 import { Actor, log } from 'apify';
-import { Dataset } from 'crawlee';
-import { gotScraping } from 'got-scraping';
+import { Impit } from 'impit';
+import { chromium } from 'playwright-core';
 
 const BASE_URL = 'https://www.healthecareers.com';
-const LIST_ENDPOINT = `${BASE_URL}/api/jobs`;
-const DETAIL_ENDPOINT = `${BASE_URL}/api/jobs/job-details`;
-const DEFAULT_PAGE_SIZE = 25;
-const MAX_PAGE_SIZE = 100;
-const DETAIL_BATCH_SIZE = 10;
+const LIST_PATH = '/api/jobs';
+const DETAIL_PATH = '/api/jobs/job-details';
+const SITE_CODE = 'hecc';
+const PAGE_SIZE = 100;
+const DETAIL_CONCURRENCY = 3;
+const MAX_REQUEST_ATTEMPTS = 4;
+const MAX_SESSION_REFRESHES = 12;
+const PROXY_ROTATION_BUDGET = 35;
+const DETAIL_BUDGET_WITHOUT_PROXY = 40;
+const REQUEST_TIMEOUT_MS = 30000;
+const CHALLENGE_TIMEOUT_MS = 45000;
 
-const toPositiveInt = (value, fallback = undefined) => {
-    const num = Number(value);
-    if (!Number.isFinite(num) || num <= 0) return fallback;
-    return Math.floor(num);
-};
+function toPositiveInt(value, fallback) {
+    const parsed = Number.parseInt(String(value ?? ''), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
 
-const normalizeLimit = (value) => {
-    if (value === undefined || value === null || value === '') return Number.MAX_SAFE_INTEGER;
-    return toPositiveInt(value, Number.MAX_SAFE_INTEGER);
-};
+function normalizeText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
 
-const toAbsoluteUrl = (value) => {
+function sleep(ms) {
+    return new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
+}
+
+function stripHtml(html) {
+    if (typeof html !== 'string' || html.trim() === '') return undefined;
+    const decoded = html
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+    const text = decoded
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return text || undefined;
+}
+
+function uniqueStrings(values) {
+    const seen = new Set();
+    const result = [];
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const trimmed = value.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        result.push(trimmed);
+    }
+    return result;
+}
+
+function toAbsoluteUrl(value) {
     if (!value) return undefined;
     try {
         return new URL(value, BASE_URL).href;
     } catch {
         return undefined;
     }
-};
+}
 
-const stripHtml = (html) => {
-    if (typeof html !== 'string' || html.trim() === '') return undefined;
-    return html
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim() || undefined;
-};
-
-const uniqueStrings = (values) => {
-    const seen = new Set();
-    const out = [];
-    for (const raw of values) {
-        if (typeof raw !== 'string') continue;
-        const value = raw.trim();
-        if (!value || seen.has(value)) continue;
-        seen.add(value);
-        out.push(value);
-    }
-    return out;
-};
-
-const cleanValue = (value) => {
+function cleanValue(value) {
     if (value === null || value === undefined) return undefined;
-
     if (typeof value === 'string') {
         const trimmed = value.trim();
         return trimmed === '' ? undefined : trimmed;
     }
-
     if (Array.isArray(value)) {
         const cleaned = value.map(cleanValue).filter((item) => item !== undefined);
         return cleaned.length ? cleaned : undefined;
     }
-
     if (typeof value === 'object') {
-        const out = {};
-        for (const [key, val] of Object.entries(value)) {
-            const cleaned = cleanValue(val);
-            if (cleaned !== undefined) out[key] = cleaned;
+        const result = {};
+        for (const [key, item] of Object.entries(value)) {
+            const cleaned = cleanValue(item);
+            if (cleaned !== undefined) result[key] = cleaned;
         }
-        return Object.keys(out).length ? out : undefined;
+        return Object.keys(result).length ? result : undefined;
     }
-
     return value;
-};
+}
 
-const parseUrlInput = (candidates) => {
+function isHealthecareersHost(hostname) {
+    return hostname === 'healthecareers.com' || hostname.endsWith('.healthecareers.com');
+}
+
+function parseSearchUrl(candidates) {
     for (const raw of candidates) {
-        if (!raw || typeof raw !== 'string') continue;
+        const value = normalizeText(raw);
+        if (!value) continue;
+        let url;
         try {
-            const parsed = new URL(raw);
-            if (!parsed.hostname.includes('healthecareers.com')) continue;
-            return {
-                keyword: parsed.searchParams.get('keyword')
-                    || parsed.searchParams.get('profession')
-                    || '',
-                location: parsed.searchParams.get('LocationText')
-                    || parsed.searchParams.get('locationText')
-                    || parsed.searchParams.get('location')
-                    || '',
-                category: parsed.searchParams.get('catid') || '',
-                page: toPositiveInt(parsed.searchParams.get('pg') || parsed.searchParams.get('page'), 1),
-                pageSize: toPositiveInt(parsed.searchParams.get('ps'), undefined),
-                sort: parsed.searchParams.get('s') || '',
-                radius: parsed.searchParams.get('Radius') || parsed.searchParams.get('Search_Radius') || '',
-            };
+            url = new URL(value);
         } catch {
-            // Ignore malformed URLs.
+            continue;
         }
+        if (!isHealthecareersHost(url.hostname)) continue;
+        const pathKeyword = url.pathname.match(/\/search-jobs\/([^/?#]+)/i)?.[1];
+        return {
+            keyword: normalizeText(url.searchParams.get('keyword'))
+                || normalizeText(url.searchParams.get('profession'))
+                || (pathKeyword ? normalizeText(decodeURIComponent(pathKeyword)) : ''),
+            location: normalizeText(url.searchParams.get('LocationText'))
+                || normalizeText(url.searchParams.get('locationText'))
+                || normalizeText(url.searchParams.get('location')),
+            category: normalizeText(url.searchParams.get('catid')),
+            page: toPositiveInt(url.searchParams.get('pg') || url.searchParams.get('page'), 1),
+            sort: normalizeText(url.searchParams.get('s')),
+            radius: normalizeText(url.searchParams.get('Radius')) || normalizeText(url.searchParams.get('Search_Radius')),
+        };
     }
     return {};
-};
+}
 
-const getJobsBlock = (payload) => {
-    if (Array.isArray(payload?.jobs)) return payload.jobs[0] || {};
-    if (payload?.jobs && typeof payload.jobs === 'object') return payload.jobs;
-    return {};
-};
+function toUrlString(item) {
+    if (typeof item === 'string') return item;
+    return normalizeText(item?.url);
+}
 
-const extractTagNames = (listing, details) => uniqueStrings([
-    ...(Array.isArray(listing?.tags) ? listing.tags.map((tag) => tag?.name) : []),
-    ...(Array.isArray(details?.jobTags) ? details.jobTags.map((tag) => tag?.tagName) : []),
-]);
+function buildCookieHeader(cookies) {
+    const values = new Map();
+    for (const cookie of cookies) {
+        if (!cookie?.name || cookie.value === undefined) continue;
+        values.set(cookie.name, cookie.value);
+    }
+    return [...values.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+}
 
-const extractDisciplineNames = (listing) => uniqueStrings([
-    ...(Array.isArray(listing?.disciplines) ? listing.disciplines.map((item) => item?.name) : []),
-]);
+function playwrightProxy(proxyUrl) {
+    if (!proxyUrl) return undefined;
+    try {
+        const url = new URL(proxyUrl);
+        const proxy = { server: `${url.protocol}//${url.host}` };
+        if (url.username) proxy.username = decodeURIComponent(url.username);
+        if (url.password) proxy.password = decodeURIComponent(url.password);
+        return proxy;
+    } catch {
+        return undefined;
+    }
+}
 
-const extractSpecialtyNames = (listing) => uniqueStrings([
-    ...(Array.isArray(listing?.specialties) ? listing.specialties : []),
-]);
+function userAgentFor(browserVersion) {
+    const major = String(browserVersion || '0').split('.')[0];
+    let platform = 'X11; Linux x86_64';
+    if (process.platform === 'win32') platform = 'Windows NT 10.0; Win64; x64';
+    else if (process.platform === 'darwin') platform = 'Macintosh; Intel Mac OS X 10_15_7';
+    return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
 
-const extractEmploymentTypes = (details) => uniqueStrings([
-    ...(Array.isArray(details?.employmentTypes) ? details.employmentTypes.map((item) => item?.name) : []),
-]);
+function isRetryableStatus(status) {
+    return status === 429 || status >= 500;
+}
 
-const extractImageUrls = (listing, details) => uniqueStrings([
-    listing?.employerLogoUrl,
-    details?.employerLogoUrl,
-    details?.employerProfile?.logo?.url,
-    details?.employerProfile?.enhancedJobPosting?.banner?.url,
-    ...(Array.isArray(details?.associationLogos) ? details.associationLogos.map((logo) => logo?.url) : []),
-]);
+function retryDelayMs(attempt, headers) {
+    const retryAfter = headers?.get?.('retry-after');
+    if (retryAfter) {
+        const seconds = Number(retryAfter);
+        if (Number.isFinite(seconds)) return Math.min(seconds * 1000, 30000);
+        const timestamp = Date.parse(retryAfter);
+        if (Number.isFinite(timestamp)) return Math.min(Math.max(timestamp - Date.now(), 0), 30000);
+    }
+    return Math.min(1000 * 2 ** attempt + Math.floor(Math.random() * 500), 15000);
+}
 
-const buildCleanRecord = (listing, details) => {
+function extractTagNames(listing, details) {
+    return uniqueStrings([
+        ...(Array.isArray(listing?.tags) ? listing.tags.map((tag) => tag?.name) : []),
+        ...(Array.isArray(details?.jobTags) ? details.jobTags.map((tag) => tag?.tagName) : []),
+    ]);
+}
+
+function extractDisciplineNames(listing) {
+    return uniqueStrings(Array.isArray(listing?.disciplines) ? listing.disciplines.map((item) => item?.name) : []);
+}
+
+function extractSpecialtyNames(listing) {
+    return uniqueStrings(Array.isArray(listing?.specialties)
+        ? listing.specialties.map((item) => (typeof item === 'string' ? item : item?.name))
+        : []);
+}
+
+function extractEmploymentTypes(details) {
+    return uniqueStrings(Array.isArray(details?.employmentTypes) ? details.employmentTypes.map((item) => item?.name) : []);
+}
+
+function extractImageUrls(listing, details) {
+    return uniqueStrings([
+        listing?.employerLogoUrl,
+        details?.employerLogoUrl,
+        details?.employerProfile?.logo?.url,
+        details?.employerProfile?.enhancedJobPosting?.banner?.url,
+        ...(Array.isArray(details?.associationLogos) ? details.associationLogos.map((logo) => logo?.url) : []),
+    ]);
+}
+
+function buildRecord(listing, details) {
     const jobCode = details?.jobCode ?? listing?.jobCode;
     const descriptionHtml = details?.description || details?.descriptionWithDCH;
-    const imageUrls = extractImageUrls(listing, details);
-
     const compensationMin = details?.jobCompensation?.compensationRangeMin ?? listing?.compensationRangeMin;
     const compensationMax = details?.jobCompensation?.compensationRangeMax ?? listing?.compensationRangeMax;
     const compensationUnit = details?.jobCompensation?.compensationRangeUnit ?? listing?.compensationRangeUnit;
 
-    const record = {
+    return cleanValue({
         id: details?.id || listing?.id,
         jobCode: jobCode !== undefined && jobCode !== null ? String(jobCode) : undefined,
         title: details?.title || listing?.title,
         headline: details?.headline || listing?.headline,
-        url: toAbsoluteUrl(details?.jobDetailUrl || listing?.jobDetailUrl || listing?.jobDetailUrlRelative || details?.staticSearchUrl),
+        url: toAbsoluteUrl(listing?.jobDetailUrl || details?.staticSearchUrl || listing?.jobDetailUrlRelative),
         postedDate: details?.postedDate || listing?.postedDate,
         postedDatePhrase: listing?.postedDatePhrase,
 
-        companyId: details?.employer?.id || listing?.employer?.id,
-        companyName: details?.employerDisplayName || listing?.employerDisplayName || details?.employer?.name || listing?.employer?.name,
+        companyId: listing?.employer?.id || details?.employer?.id,
+        companyName: listing?.employerDisplayName || details?.employerDisplayName || listing?.employer?.name,
         companyProfileUrl: toAbsoluteUrl(details?.employerProfileUrl),
 
-        locationText: details?.locationText || listing?.locationText || listing?.location?.description || details?.addressText,
-        city: details?.city || listing?.location?.city,
-        state: details?.state || listing?.location?.stateCode,
-        countryCode: details?.countryCode || listing?.location?.countryCode,
-        latitude: details?.latitude ?? listing?.location?.latitude,
-        longitude: details?.longitude ?? listing?.location?.longitude,
+        locationText: listing?.locationText || details?.locationText || listing?.location?.description,
+        city: listing?.location?.city || details?.city,
+        state: listing?.location?.stateCode || details?.state,
+        countryCode: listing?.location?.countryCode || details?.countryCode2 || details?.countryCode,
+        latitude: listing?.location?.latitude ?? details?.latitude,
+        longitude: listing?.location?.longitude ?? details?.longitude,
 
         profession: listing?.profession,
         category: listing?.assignedJobCategoryName,
@@ -173,183 +241,440 @@ const buildCleanRecord = (listing, details) => {
 
         applyType: listing?.applyType,
         applyMethod: details?.applyMethod?.name,
-        contractType: listing?.contractType,
-        isRemote: details?.isRemote ?? listing?.remote,
+        contractType: listing?.contractType || details?.contractType,
+        isRemote: listing?.remote ?? details?.isRemote,
         isSponsored: listing?.isSponsored,
 
-        hasCompensation: listing?.hasCompensation || Number(compensationMin) > 0 || Number(compensationMax) > 0,
+        hasCompensation: Boolean(listing?.hasCompensation) || Number(compensationMin) > 0 || Number(compensationMax) > 0,
         compensationMin,
         compensationMax,
         compensationUnit,
 
         descriptionText: stripHtml(descriptionHtml),
-        imageUrls,
+        imageUrls: extractImageUrls(listing, details),
         source: 'healthecareers',
-    };
+    });
+}
 
-    return cleanValue(record);
-};
+function buildListUrl({ page, keyword, location, category, sort, radius }) {
+    const url = new URL(LIST_PATH, BASE_URL);
+    url.searchParams.set('siteCode', SITE_CODE);
+    url.searchParams.set('pg', String(page));
+    url.searchParams.set('ps', String(PAGE_SIZE));
+    if (keyword) url.searchParams.set('keyword', keyword);
+    if (location) url.searchParams.set('LocationText', location);
+    if (category) url.searchParams.set('catid', category);
+    if (sort) url.searchParams.set('s', sort);
+    if (radius) url.searchParams.set('Radius', radius);
+    return url.href;
+}
+
+// The API returns page 1 for pg=1 and pg=2, then offsets by ps from pg=3.
+// Logical page 1 maps to pg=1 and every later page maps to pg=logicalPage+1.
+function apiPageFor(logicalPage) {
+    return logicalPage === 1 ? 1 : logicalPage + 1;
+}
+
+function detailUrl(jobCode) {
+    return `${BASE_URL}${DETAIL_PATH}?jobCode=${encodeURIComponent(String(jobCode))}`;
+}
+
+function chunk(items, size) {
+    const batches = [];
+    for (let index = 0; index < items.length; index += size) {
+        batches.push(items.slice(index, index + size));
+    }
+    return batches;
+}
+
+async function createProxyConfiguration(proxyInput) {
+    if (!proxyInput || typeof proxyInput !== 'object') return undefined;
+    const hasCustomUrls = Array.isArray(proxyInput.proxyUrls) && proxyInput.proxyUrls.length > 0;
+    const useApifyProxy = Boolean(proxyInput.useApifyProxy);
+    if (useApifyProxy && !Actor.isAtHome()) {
+        log.warning('Apify Proxy is only available on the Apify platform. Continuing without Apify Proxy.');
+        if (!hasCustomUrls) return undefined;
+    }
+    if (!hasCustomUrls && !useApifyProxy) return undefined;
+    return Actor.createProxyConfiguration(proxyInput);
+}
+
+async function run() {
+    const input = (await Actor.getInput()) || {};
+
+    const urlCandidates = [
+        input.startUrl,
+        input.start_url,
+        input.url,
+        ...(Array.isArray(input.startUrls) ? input.startUrls.map(toUrlString) : []),
+    ];
+    const parsedFromUrl = parseSearchUrl(urlCandidates);
+    const hasUrl = Object.keys(parsedFromUrl).length > 0;
+
+    // A supplied URL is the whole search. Keyword and location are never added to it.
+    let keyword = hasUrl ? parsedFromUrl.keyword : normalizeText(input.keyword);
+    const location = hasUrl ? parsedFromUrl.location : normalizeText(input.location);
+    const category = hasUrl ? parsedFromUrl.category : normalizeText(input.category);
+    // Mirrors the schema default when the caller supplied no search mode at all.
+    if (!hasUrl && !keyword && !location && !category) keyword = 'nurse';
+    const sort = normalizeText(input.s || input.sort) || parsedFromUrl.sort || '';
+    const radius = normalizeText(input.Radius || input.Search_Radius) || parsedFromUrl.radius || '';
+    const requestedPage = toPositiveInt(input.pg, parsedFromUrl.page || 1);
+    const startLogicalPage = requestedPage <= 2 ? 1 : requestedPage - 1;
+
+    const resultsWanted = toPositiveInt(input.results_wanted, 20);
+    const maxPages = toPositiveInt(input.max_pages, 20);
+    const collectDetails = input.collect_details !== false;
+
+    const proxyConfiguration = await createProxyConfiguration(input.proxyConfiguration);
+    const customProxyUrls = Array.isArray(input.proxyConfiguration?.proxyUrls) ? input.proxyConfiguration.proxyUrls.length : 0;
+    const canRotateProxy = Boolean(proxyConfiguration) && (Boolean(input.proxyConfiguration?.useApifyProxy) || customProxyUrls > 1);
+    let proxySession = 0;
+    let currentProxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl(`hc_${Date.now().toString(36)}`) : undefined;
+
+    log.info(`Start run | mode=${hasUrl ? 'url' : 'search'} | keyword=${keyword || '-'} | location=${location || '-'} | limit=${resultsWanted}`);
+
+    let browser;
+    let browserProxyUrl;
+    let context;
+    let page;
+    let client;
+    let cookieHeader = '';
+    let sessionRefreshes = 0;
+    let requestsOnProxy = 0;
+    let detailRequests = 0;
+    let detailBudgetReached = false;
+    let detailsBlocked = false;
+    let wafCaptcha = false;
+    let rotating = null;
+
+    function createClient(cookieValue) {
+        return new Impit({
+            browser: 'chrome',
+            ...(currentProxyUrl ? { proxyUrl: currentProxyUrl } : {}),
+            timeout: REQUEST_TIMEOUT_MS,
+            headers: { cookie: cookieValue },
+        });
+    }
+
+    async function rotateProxyIfNeeded() {
+        if (!canRotateProxy || !proxyConfiguration || requestsOnProxy < PROXY_ROTATION_BUDGET) return;
+        if (rotating) {
+            await rotating;
+            return;
+        }
+        rotating = (async () => {
+            proxySession += 1;
+            currentProxyUrl = await proxyConfiguration.newUrl(`hc_${Date.now().toString(36)}_${proxySession}`);
+            client = createClient(cookieHeader);
+            requestsOnProxy = 0;
+            log.info(`Rotated to proxy session ${proxySession}`);
+        })();
+        try {
+            await rotating;
+        } finally {
+            rotating = null;
+        }
+    }
+
+    function isWafCaptcha(status, headers) {
+        return status === 405 || /captcha/i.test(headers?.get?.('x-amzn-waf-action') || '');
+    }
+
+    function contextOptions() {
+        return {
+            userAgent: userAgentFor(browser.version()),
+            locale: 'en-US',
+            timezoneId: 'America/New_York',
+            viewport: { width: 1366, height: 768 },
+            deviceScaleFactor: 1,
+            extraHTTPHeaders: { 'accept-language': 'en-US,en;q=0.9' },
+        };
+    }
+
+    async function ensureBrowser() {
+        if (browser) return;
+        const proxy = playwrightProxy(currentProxyUrl);
+        const launchOptions = {
+            headless: true,
+            args: [
+                '--disable-blink-features=AutomationControlled',
+                '--no-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-gpu',
+                '--window-size=1366,768',
+            ],
+            ignoreDefaultArgs: ['--enable-automation'],
+        };
+        if (proxy) launchOptions.proxy = proxy;
+        try {
+            browser = await chromium.launch({ ...launchOptions, channel: 'chrome' });
+        } catch (error) {
+            log.warning(`System Chrome unavailable (${error.message}). Using the bundled Chromium build.`);
+            browser = await chromium.launch(launchOptions);
+        }
+        log.info(`Browser ready | ${browser.version()}`);
+        browserProxyUrl = currentProxyUrl;
+    }
+
+    async function createContext() {
+        context = await browser.newContext(contextOptions());
+        await context.addInitScript(() => {
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+        });
+        page = await context.newPage();
+        page.setDefaultTimeout(60000);
+    }
+
+    async function resetPage() {
+        if (context) await context.close().catch(() => {});
+        context = undefined;
+        page = undefined;
+        await createContext();
+    }
+
+    async function waitForJsonPage(timeoutMs) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            try {
+                const text = await page.evaluate(() => document.body?.innerText || '');
+                if (text.trim().startsWith('{') && text.length > 2) return text;
+                if (/captcha|verify you are (a )?human/i.test(text)) {
+                    throw new Error('WAF captcha on this IP; use a proxy or wait for the rate window to reset');
+                }
+                if (/403 Forbidden|Access Denied/i.test(text)) {
+                    throw new Error('target returned 403 Forbidden; a US proxy is likely required');
+                }
+            } catch (error) {
+                // Navigation during the challenge destroys the execution context; keep polling.
+                if (/captcha|403 Forbidden/i.test(String(error.message))) throw error;
+            }
+            await sleep(1000);
+        }
+        return '';
+    }
+
+    async function refreshSession() {
+        if (sessionRefreshes >= MAX_SESSION_REFRESHES) {
+            throw new Error(`Session refresh limit (${MAX_SESSION_REFRESHES}) reached`);
+        }
+        sessionRefreshes += 1;
+        if (canRotateProxy && browser && browserProxyUrl !== currentProxyUrl) {
+            log.info('Reopening browser with the current proxy session');
+            await browser.close().catch(() => {});
+            browser = undefined;
+            context = undefined;
+            page = undefined;
+        }
+        await ensureBrowser();
+        if (!context) await createContext();
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+                const bootstrapUrl = `${BASE_URL}${LIST_PATH}?siteCode=${SITE_CODE}&pg=1&ps=1&_=${Date.now()}`;
+                await page.goto(bootstrapUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                const json = await waitForJsonPage(CHALLENGE_TIMEOUT_MS);
+                if (!json) throw new Error('challenge did not resolve');
+
+                const issueCookieHeader = buildCookieHeader(await context.cookies());
+                if (!issueCookieHeader) throw new Error('no cookies issued');
+
+                cookieHeader = issueCookieHeader;
+                client = createClient(cookieHeader);
+                requestsOnProxy = 0;
+                log.info(`Session ready | refresh=${sessionRefreshes}`);
+                return;
+            } catch (error) {
+                log.warning(`Session bootstrap attempt ${attempt + 1} failed: ${error.message}`);
+                await resetPage();
+            }
+        }
+        throw new Error('Could not establish a Healthecareers session');
+    }
+
+    async function fetchJsonViaBrowser(url) {
+        if (!page) return null;
+        try {
+            const result = await page.evaluate(async (target) => {
+                const response = await fetch(target, { headers: { accept: 'application/json' } });
+                return { status: response.status, body: await response.text() };
+            }, url);
+            if (result.status === 200 && result.body.trim().startsWith('{')) return JSON.parse(result.body);
+            log.warning(`Browser fallback returned HTTP ${result.status}`);
+        } catch (error) {
+            log.warning(`Browser fallback failed: ${error.message}`);
+        }
+        return null;
+    }
+
+    async function fetchJson(url, { kind = 'list' } = {}) {
+        for (let attempt = 0; attempt < MAX_REQUEST_ATTEMPTS; attempt += 1) {
+            try {
+                await rotateProxyIfNeeded();
+                requestsOnProxy += 1;
+                const response = await client.fetch(url, {
+                    headers: { accept: 'application/json', referer: `${BASE_URL}/search-jobs/` },
+                });
+                const text = await response.text();
+                const { status } = response;
+
+                if (status === 200 && text.trim().startsWith('{')) return JSON.parse(text);
+
+                if (isWafCaptcha(status, response.headers)) {
+                    if (canRotateProxy) {
+                        log.warning('WAF captcha; rotating proxy session');
+                        requestsOnProxy = PROXY_ROTATION_BUDGET;
+                        await rotateProxyIfNeeded();
+                        continue;
+                    }
+                    log.warning(`WAF captcha on this IP during ${kind} request; stopping ${kind} requests`);
+                    if (kind === 'detail') detailsBlocked = true;
+                    wafCaptcha = true;
+                    return null;
+                }
+
+                // 202 and 403 are how the AWS WAF challenge and block surface for this API.
+                if (status === 202 || status === 403) {
+                    log.warning(`WAF response ${status}; refreshing session`);
+                    try {
+                        await refreshSession();
+                    } catch (error) {
+                        log.warning(`Session refresh failed: ${error.message}`);
+                        wafCaptcha = true;
+                        return null;
+                    }
+                    continue;
+                }
+
+                if (isRetryableStatus(status)) {
+                    const delay = retryDelayMs(attempt, response.headers);
+                    log.warning(`HTTP ${status}; retrying in ${Math.round(delay / 1000)}s`);
+                    await sleep(delay);
+                    continue;
+                }
+
+                log.warning(`Request rejected with HTTP ${status}`);
+                return null;
+            } catch (error) {
+                const delay = retryDelayMs(attempt);
+                log.warning(`Request error (${error.message}); retrying in ${Math.round(delay / 1000)}s`);
+                await sleep(delay);
+            }
+        }
+        return fetchJsonViaBrowser(url);
+    }
+
+    async function fetchDetails(jobCode) {
+        if (!collectDetails || detailsBlocked || detailBudgetReached || !jobCode) return undefined;
+        // About 48 requests per IP per rate window trigger a captcha, so stop before it
+        // unless a rotating proxy can provide a fresh IP.
+        if (!canRotateProxy && detailRequests >= DETAIL_BUDGET_WITHOUT_PROXY) {
+            detailBudgetReached = true;
+            log.warning(`Detail budget (${DETAIL_BUDGET_WITHOUT_PROXY}) reached without a rotating proxy; remaining jobs are saved without descriptions`);
+            return undefined;
+        }
+        detailRequests += 1;
+        return fetchJson(detailUrl(jobCode), { kind: 'detail' });
+    }
+
+    let saved = 0;
+    let scanned = 0;
+    let pagesProcessed = 0;
+    let detailsFetched = 0;
+    let stopReason = 'max_pages';
+    let logicalPage = startLogicalPage;
+    const seenKeys = new Set();
+
+    try {
+        await refreshSession();
+
+        while (pagesProcessed < maxPages && saved < resultsWanted) {
+            const listUrl = buildListUrl({ page: apiPageFor(logicalPage), keyword, location, category, sort, radius });
+            const payload = await fetchJson(listUrl);
+            if (!payload) {
+                stopReason = wafCaptcha ? 'waf_captcha' : 'request_failed';
+                break;
+            }
+
+            const pageJobs = payload?.jobs?.jobs;
+            if (!Array.isArray(pageJobs)) {
+                log.warning(`Unexpected list response. Top-level keys: ${Object.keys(payload).join(', ') || 'none'}`);
+                stopReason = 'unexpected_response';
+                break;
+            }
+            if (pageJobs.length === 0) {
+                stopReason = 'no_results';
+                break;
+            }
+
+            pagesProcessed += 1;
+            scanned += pageJobs.length;
+            const totalPages = toPositiveInt(payload?.meta?.totalPages, undefined);
+            const remaining = resultsWanted - saved;
+            const selected = pageJobs.slice(0, remaining);
+
+            const records = [];
+            for (const batch of chunk(selected, DETAIL_CONCURRENCY)) {
+                const enriched = await Promise.all(batch.map(async (listing) => {
+                    const details = await fetchDetails(listing?.jobCode);
+                    try {
+                        return { record: buildRecord(listing, details), hasDetails: Boolean(details) };
+                    } catch (error) {
+                        log.warning(`Skipped a malformed listing: ${error.message}`);
+                        return null;
+                    }
+                }));
+
+                for (const item of enriched) {
+                    if (!item) continue;
+                    if (item.hasDetails) detailsFetched += 1;
+                    const { record } = item;
+                    const key = String(record.id || record.jobCode || record.url || '');
+                    if (key && seenKeys.has(key)) continue;
+                    if (key) seenKeys.add(key);
+                    records.push(record);
+                }
+            }
+
+            if (records.length > 0) {
+                await Actor.pushData(records);
+                saved += records.length;
+                log.info(`Saved ${records.length} jobs | total ${saved}/${resultsWanted} | page ${logicalPage}`);
+            }
+
+            if (saved >= resultsWanted) {
+                stopReason = 'results_wanted';
+                break;
+            }
+            if (totalPages && logicalPage >= totalPages) {
+                stopReason = 'last_page';
+                break;
+            }
+            if (pageJobs.length < PAGE_SIZE) {
+                stopReason = 'last_page';
+                break;
+            }
+            logicalPage += 1;
+        }
+    } finally {
+        if (browser) await browser.close().catch(() => {});
+    }
+
+    log.info(`Done | saved=${saved} | pages=${pagesProcessed} | scanned=${scanned} | details=${detailsFetched} | details_skipped=${saved - detailsFetched} | stop=${stopReason}`);
+
+    // A block or transport failure with nothing saved is a failed run, not an empty result.
+    if (saved === 0 && stopReason !== 'no_results') {
+        throw new Error(`No jobs saved (stop reason: ${stopReason})`);
+    }
+}
 
 await Actor.init();
 
 try {
-    // Runtime input from Apify UI/API always has priority. INPUT.json is only local fallback.
-    const input = (await Actor.getInput()) || {};
-    const {
-        keyword = '',
-        location = '',
-        category = '',
-        results_wanted: resultsWantedRaw = 20,
-        max_pages: maxPagesRaw = 20,
-        startUrl,
-        start_url,
-        startUrls,
-        url,
-        proxyConfiguration: proxyConfig,
-    } = input;
-
-    const parsedFromUrl = parseUrlInput([
-        start_url,
-        startUrl,
-        url,
-        ...(Array.isArray(startUrls) ? startUrls : []),
-    ]);
-
-    const searchKeyword = (keyword || parsedFromUrl.keyword || '').trim();
-    const searchLocation = (location || parsedFromUrl.location || '').trim();
-    const searchCategory = (category || parsedFromUrl.category || '').trim();
-    const sort = (input.s || input.sort || parsedFromUrl.sort || '').trim();
-    const radius = String(input.Radius || input.Search_Radius || parsedFromUrl.radius || '').trim();
-
-    const resultsWanted = normalizeLimit(resultsWantedRaw);
-    const maxPages = toPositiveInt(maxPagesRaw, 20);
-    const initialPage = toPositiveInt(input.pg || parsedFromUrl.page, 1);
-    const inputPageSize = toPositiveInt(input.ps || parsedFromUrl.pageSize, DEFAULT_PAGE_SIZE);
-    const stablePageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, inputPageSize));
-
-    const proxyConfiguration = proxyConfig
-        ? await Actor.createProxyConfiguration({ ...proxyConfig })
-        : undefined;
-
-    const requestJson = async (urlToFetch, referer = `${BASE_URL}/search-jobs/`) => {
-        const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : undefined;
-        const response = await gotScraping.get(urlToFetch, {
-            proxyUrl,
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
-                'Accept': 'application/json, text/plain, */*',
-                'Accept-Language': 'en-US,en;q=0.9',
-                'Referer': referer,
-                'Origin': BASE_URL,
-            },
-            timeout: { request: 30000 },
-            retry: { limit: 2 },
-        });
-        return JSON.parse(response.body);
-    };
-
-    const buildListUrl = (page, pageSize) => {
-        const apiUrl = new URL(LIST_ENDPOINT);
-        apiUrl.searchParams.set('siteCode', 'hecc');
-        apiUrl.searchParams.set('pg', String(page));
-        apiUrl.searchParams.set('ps', String(pageSize));
-        if (searchKeyword) apiUrl.searchParams.set('keyword', searchKeyword);
-        if (searchLocation) apiUrl.searchParams.set('LocationText', searchLocation);
-        if (searchCategory) apiUrl.searchParams.set('catid', searchCategory);
-        if (sort) apiUrl.searchParams.set('s', sort);
-        if (radius) apiUrl.searchParams.set('Radius', radius);
-        return apiUrl.href;
-    };
-
-    const fetchDetails = async (jobCode) => {
-        if (!jobCode) return undefined;
-        const detailUrl = `${DETAIL_ENDPOINT}?jobCode=${encodeURIComponent(String(jobCode))}`;
-        try {
-            return await requestJson(detailUrl, `${BASE_URL}/job/${jobCode}`);
-        } catch (err) {
-            log.warning(`Details fetch failed for ${jobCode}: ${err.message}`);
-            return undefined;
-        }
-    };
-
-    const seenRecordKeys = new Set();
-    let page = initialPage;
-    let saved = 0;
-    let pagesProcessed = 0;
-    let totalScanned = 0;
-    const startedAt = Date.now();
-
-    while (saved < resultsWanted && pagesProcessed < maxPages) {
-        const listUrl = buildListUrl(page, stablePageSize);
-        log.info(`Fetching page ${page} (${stablePageSize} results): ${listUrl}`);
-
-        let payload;
-        try {
-            payload = await requestJson(listUrl);
-        } catch (err) {
-            log.error(`List API failed on page ${page}: ${err.message}`);
-            break;
-        }
-
-        const jobsBlock = getJobsBlock(payload);
-        const jobs = Array.isArray(jobsBlock.jobs) ? jobsBlock.jobs : [];
-        const totalPages = toPositiveInt(payload?.meta?.totalPages || jobsBlock.totalPages, undefined);
-
-        pagesProcessed++;
-        totalScanned += jobs.length;
-
-        if (!jobs.length) {
-            log.info('No jobs returned. Stopping pagination.');
-            break;
-        }
-
-        const remaining = resultsWanted - saved;
-        const pageJobs = jobs.slice(0, Math.max(0, remaining));
-
-        for (let i = 0; i < pageJobs.length && saved < resultsWanted; i += DETAIL_BATCH_SIZE) {
-            const chunk = pageJobs.slice(i, i + DETAIL_BATCH_SIZE);
-            const enriched = await Promise.all(chunk.map(async (job) => ({
-                listing: job,
-                details: await fetchDetails(job?.jobCode),
-            })));
-
-            for (const { listing, details } of enriched) {
-                if (saved >= resultsWanted) break;
-                const record = buildCleanRecord(listing, details);
-                if (!record) continue;
-
-                const dedupeKey = String(record.id || record.jobCode || record.url || listing?.jobCode || '');
-                if (dedupeKey && seenRecordKeys.has(dedupeKey)) continue;
-                if (dedupeKey) seenRecordKeys.add(dedupeKey);
-
-                await Dataset.pushData(record);
-                saved++;
-            }
-        }
-
-        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-        log.info(`Page ${page} processed. Saved ${saved}/${resultsWanted}. Elapsed ${elapsed}s.`);
-
-        if (jobs.length < stablePageSize) {
-            log.info('Last page reached (fewer results than requested page size).');
-            break;
-        }
-        if (totalPages && page >= totalPages) {
-            log.info(`Reached final page ${totalPages}.`);
-            break;
-        }
-        page++;
-    }
-
-    const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
-    log.info(`Extraction complete in ${elapsedSeconds}s.`);
-    log.info(`Pages processed: ${pagesProcessed}`);
-    log.info(`Jobs scanned: ${totalScanned}`);
-    log.info(`Jobs saved: ${saved}`);
-    log.info(`Dataset non-empty: ${saved > 0 ? 'yes' : 'no'}`);
+    await run();
 } catch (error) {
-    log.error(`Fatal error: ${error.message}`, { stack: error.stack });
-    throw error;
-} finally {
-    await Actor.exit();
+    log.error(`Run failed: ${error.message}`, { stack: error.stack });
+    await Actor.exit({ exitCode: 1 });
 }
+
+await Actor.exit();

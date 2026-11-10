@@ -1,55 +1,61 @@
 {
   "title": "Healthecareers Jobs Scraper",
-  "description": "Scrape healthcare jobs from Healthecareers.com. Provide either keyword/location/category OR a Healthecareers search URL (startUrl, url, or startUrls). Actor paginates and returns a clean, deduplicated dataset.",
+  "description": "Collect healthcare job listings from Healthecareers. Search by keyword and location, or start from a Healthecareers search URL. When a URL is supplied it takes precedence and no keyword or location is added.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "startUrl": {
       "title": "Start URL",
       "type": "string",
-      "description": "Start scraping from a specific Healthecareers search URL. If provided, this will be used instead of Keyword/Location.",
-      "editor": "textfield"
+      "editor": "textfield",
+      "description": "Healthecareers search URL to run. Takes precedence over keyword and location."
     },
     "keyword": {
-      "title": "Keyword (if not using Start URL)",
+      "title": "Keyword",
       "type": "string",
-      "description": "Job search keyword(s), e.g., 'Nurse', 'Physician', 'Therapist'.",
       "editor": "textfield",
-      "prefill": "nurse"
+      "prefill": "nurse",
+      "default": "nurse",
+      "description": "Job search keyword such as nurse, physician, or therapist. Ignored when a start URL is supplied."
     },
     "location": {
-      "title": "Location (if not using Start URL)",
+      "title": "Location",
       "type": "string",
-      "description": "Location filter for Healthecareers jobs.",
-      "editor": "textfield"
+      "editor": "textfield",
+      "description": "City, state, or region filter. Ignored when a start URL is supplied."
     },
     "results_wanted": {
       "title": "Maximum number of jobs",
       "type": "integer",
-      "description": "The maximum number of jobs to collect. Leave empty to collect all available jobs.",
+      "editor": "number",
       "minimum": 1,
       "default": 20,
-      "prefill": 20,
-      "editor": "number"
+      "description": "Maximum number of jobs to save."
     },
     "max_pages": {
       "title": "Maximum number of pages",
       "type": "integer",
-      "description": "A safety cap on the number of search result pages to visit.",
-      "minimum": 1,
       "editor": "number",
-      "default": 20
+      "minimum": 1,
+      "default": 20,
+      "description": "Safety cap on search result pages to read."
+    },
+    "collect_details": {
+      "title": "Collect full job details",
+      "type": "boolean",
+      "editor": "checkbox",
+      "default": true,
+      "description": "Fetch each job detail page for its full description, employment types, and apply metadata. Disable for faster runs with listing data only."
     },
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",
-      "description": "Use Apify Proxy (datacenter recommended for Healthecareers).",
       "editor": "proxy",
       "default": {
-        "useApifyProxy": false
-      }
+        "useApifyProxy": true
+      },
+      "description": "Apify Proxy is enabled by default so runs can rotate addresses and collect full descriptions. Turn it off to run without a proxy, which limits detail collection to about 40 jobs per run."
     }
   },
-  "required": [],
-  "additionalProperties": true
+  "required": []
 }

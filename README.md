@@ -1,65 +1,62 @@
 # Healthecareers Jobs Scraper
 
-Extract clean healthcare job data from Healthecareers at scale. Collect job titles, locations, company info, tags, compensation signals, and readable descriptions in a structured dataset. Built for recruiting teams, job intelligence workflows, and healthcare market analysis.
+Collect healthcare job listings from Healthecareers into one dataset. Each record holds the job title, employer, location, classification, compensation signals, apply details, and the full description text. Use it for recruiting pipelines, market research, and employer tracking.
 
-## Features
+## What it collects
 
-- **Clean output** — Returns normalized fields with duplicate records removed.
-- **Rich listings data** — Captures title, location, company, specialties, tags, and apply metadata.
-- **Readable descriptions** — Converts long job descriptions into plain text for analysis.
-- **Image URL extraction** — Saves direct image URLs only, without nested image-size objects.
-- **Flexible search input** — Supports keyword/location search or a direct Healthecareers search URL.
-- **Fast collection** — Handles pagination efficiently to reach your requested results quickly.
+- Job identity: title, headline, job code, canonical URL, posting date, relative posting age.
+- Employer: name, profile link, logo and banner images.
+- Location: display location, city, state, country, latitude, longitude, remote flag.
+- Classification: profession, category, disciplines, specialties, and tag names.
+- Pay and apply: compensation range and unit, contract type, apply type, apply method, sponsored flag.
+- Description: the full posting converted to plain text.
 
-## Use Cases
+## Use cases
 
-### Recruitment Intelligence
-Track open healthcare roles by specialty, region, and employer. Build sourcing lists and monitor changing demand over time.
+**Recruiting lists.** Pull open roles by specialty and region, then load them into a CRM or ATS.
 
-### Job Board Aggregation
-Import structured listings into internal tools, search portals, or candidate-matching systems with minimal cleanup.
+**Market research.** Compare hiring volume, pay ranges, and role mix across states and professions.
 
-### Compensation and Demand Analysis
-Analyze compensation ranges, role types, and category trends across markets for strategic hiring decisions.
+**Employer tracking.** Follow a health system or staffing group and watch where it adds roles.
 
-### Employer Monitoring
-Monitor employer hiring activity, role mix, and location expansion to support business development and sales outreach.
+**Job board feeds.** Feed a search portal or matching tool with normalized listing data.
 
----
-
-## Input Parameters
+## Input parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrl` | String | No | — | Direct Healthecareers search URL to start from. |
-| `keyword` | String | No | `"nurse"` | Job keyword to search (used when `startUrl` is not provided). |
-| `location` | String | No | — | Location filter such as city/state. |
+| `startUrl` | String | No | none | A Healthecareers search URL. When present, it drives the run and keyword and location are ignored. |
+| `keyword` | String | No | `nurse` | Search keyword such as nurse, physician, or therapist. Ignored when `startUrl` is set. |
+| `location` | String | No | none | City, state, or region filter. Ignored when `startUrl` is set. |
 | `results_wanted` | Integer | No | `20` | Maximum number of jobs to save. |
-| `max_pages` | Integer | No | `20` | Safety cap for pagination depth. |
-| `proxyConfiguration` | Object | No | `{"useApifyProxy": false}` | Optional proxy configuration for reliability on larger runs. |
+| `max_pages` | Integer | No | `20` | Safety cap on search result pages to read. |
+| `collect_details` | Boolean | No | `true` | Fetch each job detail for the full description, employment types, and apply metadata. Turn it off for faster listing-only runs. |
+| `proxyConfiguration` | Object | No | `{"useApifyProxy": true}` | Proxy settings. Apify Proxy is on by default so runs can rotate addresses and collect full descriptions. |
 
----
+### How the two search modes behave
 
-## Output Data
+`startUrl` wins. If you supply it, the actor reads the keyword, location, and category from that URL and uses them alone. A keyword or location sent alongside the URL is ignored.
 
-Each dataset item contains:
+Without a URL, the actor uses `keyword` and `location`. If all three search fields are empty, it runs the documented default keyword, `nurse`, which matches the input schema.
+
+## Output data
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | String | Unique listing identifier. |
-| `jobCode` | String | Numeric job code from source. |
+| `id` | String | Listing identifier. |
+| `jobCode` | String | Numeric job code from the source. |
 | `title` | String | Job title. |
 | `headline` | String | Short listing summary. |
 | `url` | String | Canonical job URL. |
-| `postedDate` | String | Posted date/time from source. |
-| `postedDatePhrase` | String | Relative posting age (for example, `2 days ago`). |
+| `postedDate` | String | Posting timestamp. |
+| `postedDatePhrase` | String | Relative posting age, for example `1 week ago`. |
 | `companyId` | String | Employer identifier. |
 | `companyName` | String | Employer name. |
 | `companyProfileUrl` | String | Employer profile URL when available. |
-| `locationText` | String | Human-readable location string. |
+| `locationText` | String | Display location. |
 | `city` | String | Job city. |
-| `state` | String | Job state/region. |
-| `countryCode` | String | Job country code. |
+| `state` | String | State or region. |
+| `countryCode` | String | Country code. |
 | `latitude` | Number | Latitude when available. |
 | `longitude` | Number | Longitude when available. |
 | `profession` | String | Profession group. |
@@ -67,25 +64,25 @@ Each dataset item contains:
 | `employmentTypes` | Array | Employment type labels. |
 | `disciplines` | Array | Discipline labels. |
 | `specialties` | Array | Specialty labels. |
-| `tags` | Array | Clean tag names only. |
+| `tags` | Array | Tag names only. |
 | `applyType` | String | Apply type label. |
 | `applyMethod` | String | Apply method label. |
 | `contractType` | String | Contract type label. |
 | `isRemote` | Boolean | Remote flag. |
 | `isSponsored` | Boolean | Sponsored listing flag. |
-| `hasCompensation` | Boolean | Compensation availability signal. |
-| `compensationMin` | Number | Minimum compensation when available. |
-| `compensationMax` | Number | Maximum compensation when available. |
-| `compensationUnit` | String | Compensation unit when available. |
-| `descriptionText` | String | Plain-text description. |
-| `imageUrls` | Array | Direct image URLs only. |
-| `source` | String | Source marker (`healthecareers`). |
+| `hasCompensation` | Boolean | Whether pay information is present. |
+| `compensationMin` | Number | Minimum pay when available. |
+| `compensationMax` | Number | Maximum pay when available. |
+| `compensationUnit` | String | Pay unit when available. |
+| `descriptionText` | String | Full posting as plain text. |
+| `imageUrls` | Array | Direct image URLs. |
+| `source` | String | Source marker, `healthecareers`. |
 
----
+Fields with no value are left out of the record instead of being saved as empty strings.
 
-## Usage Examples
+## Example input
 
-### Basic Keyword Search
+### Keyword search
 
 ```json
 {
@@ -95,105 +92,122 @@ Each dataset item contains:
 }
 ```
 
-### Physician Search with Higher Volume
+### Search URL
 
 ```json
 {
-  "keyword": "physician",
-  "results_wanted": 100,
-  "max_pages": 20
-}
-```
-
-### Start from a Custom Search URL
-
-```json
-{
-  "startUrl": "https://www.healthecareers.com/search-jobs?profession=pharmacist&location=Texas",
+  "startUrl": "https://www.healthecareers.com/search-jobs/pharmacist",
   "results_wanted": 50
 }
 ```
 
----
-
-## Sample Output
+### Larger run with the default proxy
 
 ```json
 {
-  "id": "54290198-853d-4ee4-a255-0675c0a917b2",
-  "jobCode": "9629868",
-  "title": "Gynecologist Opportunity-Viera, FL | Beach Living, Minimal Call & Signing Bonus!",
-  "url": "https://www.healthecareers.com/job/gynecologist-opportunity-viera-fl-beach-living-minimal-call-signing-bonus/9629868",
-  "companyName": "Unified Women's Healthcare",
-  "locationText": "Melbourne, Florida",
-  "profession": "Physician / Surgeon",
-  "tags": ["Private Practice", "Hospital", "Full-Time"],
-  "descriptionText": "Overview Florida Woman Care is seeking a Board-Certified or Board-Eligible Gynecologist...",
+  "keyword": "physical therapist",
+  "results_wanted": 300,
+  "max_pages": 10,
+  "collect_details": true,
+  "proxyConfiguration": {
+    "useApifyProxy": true
+  }
+}
+```
+
+`useApifyProxy: true` is already the default, so the line can be omitted.
+
+## Sample output
+
+```json
+{
+  "id": "a9b8e8ed-dddf-42c4-9757-e74beda822bb",
+  "jobCode": "13638641",
+  "title": "NURSE ANETHETIST",
+  "headline": "STRENGTHEN YOUR SKILLS AS A CRNA IN ARMY MEDICINE",
+  "url": "https://www.healthecareers.com/job/nurse-anethetist/13638641",
+  "postedDate": "2026-10-31T07:11:56.427",
+  "postedDatePhrase": "1 week ago",
+  "companyId": "9d681a9d-4532-e111-9386-0050569c0075",
+  "companyName": "U.S. Army Medical Recruiting Brigade",
+  "companyProfileUrl": "https://www.healthecareers.com/healthcare-employers/us-army-medical-recruiting-brigade/80200",
+  "locationText": "Nationwide",
+  "city": "Washington",
+  "state": "DC",
+  "countryCode": "USA",
+  "latitude": 38.9047,
+  "longitude": -77.0163,
+  "profession": "Certified Registered Nurse Anesthetist (CRNA)",
+  "category": "Certified Registered Nurse Anesthetist (CRNA)",
+  "employmentTypes": ["Full-Time"],
+  "disciplines": ["Certified Registered Nurse Anesthetist (CRNA)"],
+  "specialties": ["Certified Registered Nurse Anesthetist (CRNA)"],
+  "tags": ["Loan Assistance", "Paid Time Off", "Full-Time"],
+  "applyType": "Resume",
+  "applyMethod": "Resume",
+  "contractType": "VALUE_BASED",
+  "isRemote": false,
+  "isSponsored": true,
+  "hasCompensation": false,
+  "compensationMin": 0,
+  "compensationMax": 0,
+  "descriptionText": "STRENGTHEN YOUR SKILLS AS A CRNA IN ARMY MEDICINE If you are looking to pursue a career in nursing that combines science with patient care...",
   "imageUrls": [
-    "https://media.healthecareers.com/wp-content/uploads/2022/02/30143502/Unified-Womens-Healthcares-Logo.png"
+    "https://media.healthecareers.com/wp-content/uploads/2023/11/30221144/US-army-new-logo.png",
+    "https://media.healthecareers.com/wp-content/uploads/2023/11/30221143/us-army-new-banner.png.webp"
   ],
   "source": "healthecareers"
 }
 ```
 
----
+## Large runs and full descriptions
 
-## Tips for Best Results
+Full descriptions come from one request per job. The site limits how many requests one address can make before it asks for a captcha, so the actor handles volume in two ways:
 
-### Start Small
-- Run with `results_wanted: 20` first to validate filters.
-- Increase result limits after confirming output quality.
+- Apify Proxy is on by default. The actor switches address every 35 requests, and a 200 job run collected 200 descriptions with zero skips.
+- If you set `proxyConfiguration` to `{}`, it enriches the first 40 jobs and saves the rest with listing data. The run still finishes and returns every job it found.
 
-### Improve Relevance
-- Use specific keywords (for example, `pediatric nurse practitioner` instead of `nurse`).
-- Combine keyword and location for tighter results.
+There is no bulk description endpoint. The list API omits descriptions, the search cards carry short snippets, and the RSS feed carries only company and location. Each full description needs its own detail request.
 
-### Use Proxy for Stability
-- Keep Apify Proxy enabled for production runs.
-- Use scheduling for recurring monitoring workflows.
+## Export formats
 
----
+- JSON for APIs and internal tools
+- CSV for spreadsheets
+- Excel for reporting
 
 ## Integrations
 
-Connect the dataset with:
+Send the dataset to Google Sheets for recruiter dashboards, Airtable for searchable hiring tables, Make or Zapier for automated follow-up, or a webhook for your own systems.
 
-- **Google Sheets** — Reporting and recruiter dashboards.
-- **Airtable** — Searchable hiring intelligence tables.
-- **Make** — Automated enrichment and notifications.
-- **Zapier** — Trigger downstream workflows.
-- **Webhooks** — Push results into internal systems.
+## FAQ
 
-### Export Formats
+### Does a start URL override keyword and location?
 
-- **JSON** — APIs and custom apps
-- **CSV** — Spreadsheets and BI tools
-- **Excel** — Business reporting
+Yes. A supplied `startUrl` runs alone. Keyword and location are read from the URL and any separate keyword or location values are ignored.
 
----
+### Why are some descriptions missing on a large run?
 
-## Frequently Asked Questions
+The site throttles detail requests per address. Enable a rotating proxy to collect descriptions for more jobs. The listing fields are still complete.
 
-### Does user input override defaults?
-Yes. Runtime input always has priority. Defaults are used only when a value is not provided.
+### Is duplicate data removed?
+
+Yes. Jobs are deduplicated by identifier within a run.
+
+### Are empty fields included?
+
+No. Fields with no value are omitted, so the output stays readable.
+
+### Can I run without a proxy?
+
+Yes. Set `proxyConfiguration` to `{}`. Runs under a few dozen jobs complete without one. Above that, full descriptions stop at about 40 jobs and the rest are saved with listing data.
 
 ### Is `INPUT.json` used in production?
-No. `INPUT.json` is for local testing only.
 
-### Can I use only `startUrl` without keyword/location?
-Yes. If `startUrl` is provided, it can drive the run without separate keyword/location values.
-
-### Does the output include duplicate records?
-No. The actor deduplicates records before saving.
-
-### Are tag IDs and nested image sizes included?
-No. Tags are simplified to names, and images are direct URLs only.
-
----
+No. Local runs read `storage/key_value_stores/default/INPUT.json`. Platform runs use the input submitted through the Apify Console or API.
 
 ## Support
 
-For issues or feature requests, use Apify Console support channels.
+For issues or feature requests, use the Apify Console support channels.
 
 ### Resources
 
@@ -201,8 +215,6 @@ For issues or feature requests, use Apify Console support channels.
 - [Apify API Reference](https://docs.apify.com/api/v2)
 - [Apify Scheduling](https://docs.apify.com/platform/schedules)
 
----
+## Legal notice
 
-## Legal Notice
-
-Use this actor responsibly and in compliance with website terms and applicable laws. You are responsible for your own data collection and usage practices.
+Use this actor in line with the website terms and applicable law. You are responsible for how you collect and use the data.

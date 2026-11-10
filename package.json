@@ -1,16 +1,23 @@
 {
   "name": "healthecareers-jobs-scraper",
   "version": "1.0",
-  "description": "Lightweight Healthecareers jobs scraper using Cheerio (Crawlee + gotScraping).",
+  "description": "Collect healthcare job listings from Healthecareers into a clean dataset.",
   "type": "module",
+  "main": "src/main.js",
   "scripts": {
-    "start": "node src/main.js"
+    "start": "node src/main.js",
+    "lint": "eslint",
+    "lint:fix": "eslint --fix"
   },
   "dependencies": {
-    "apify": "^3.6.0",
-    "crawlee": "^3.16.0",
-    "cheerio": "^1.2.0",
-    "got-scraping": "^4.1.2",
-    "header-generator": "^2.1.80"
+    "apify": "^3.7.2",
+    "impit": "0.14.8",
+    "playwright-core": "1.65.0"
+  },
+  "devDependencies": {
+    "@apify/eslint-config": "^2.0.6",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.8",
+    "prettier": "^3.9.10"
   }
 }
