@@ -120,6 +120,7 @@ The token, not the TLS profile, gates access. The same cookie worked across diff
 ## Auto-healing rules
 
 - `202` or `403`: refresh the browser session and the cookie, then retry, up to 12 refreshes.
+- Bootstrap failure: retry up to 3 times. A dropped navigation rebuilds the page; a captcha'd or blocked address rotates to a fresh proxy session and relaunches the browser.
 - `429` or `5xx`: bounded exponential backoff with jitter and `Retry-After`.
 - `405` or `x-amzn-waf-action: captcha`: rotate the proxy session if rotation is available. Otherwise stop detail requests and continue saving listing records.
 - Token expiry: observed after roughly fifteen minutes, handled by the same `202` path.
@@ -127,7 +128,7 @@ The token, not the TLS profile, gates access. The same cookie worked across diff
 
 ## Platform validation
 
-Actor `just_martin/healthecareers-jobs-scraper` (`PdDS4oiECSYRDUkEf`), build `1.0.1`.
+Actor `just_martin/healthecareers-jobs-scraper` (`PdDS4oiECSYRDUkEf`), build `1.0.5`.
 
 | Run | Input | Result |
 |---|---|---|
@@ -135,8 +136,11 @@ Actor `just_martin/healthecareers-jobs-scraper` (`PdDS4oiECSYRDUkEf`), build `1.
 | `M9Emw8nqTGOleKgvt` | `{"keyword":"nurse","results_wanted":110,"max_pages":3}` | Succeeded, 110 records, 40 details, 70 skipped, 5s |
 | `gHawYTJx0dUOmvtWB` | same with `useApifyProxy: true` | Succeeded, 110 records, 110 details, 0 skipped, 3 rotations |
 | `PAG302A9hBhTclUmi` | `{"keyword":"nurse","results_wanted":200,"max_pages":3,"collect_details":true,"proxyConfiguration":{"useApifyProxy":true}}` | Succeeded, 200 records, 200 details, 0 skipped |
+| `g6NIx1XWLQLuLlObK` | same as above on build `1.0.5` | Succeeded, 200 records, 200 details, 0 skipped, 5 rotations, 30s |
 
-Dataset check on the 110 record proxy run: 110 items, 110 unique job codes, 110 descriptions, 110 URLs, 110 company names, average 32.6 fields, 30 states.
+The `1.0.5` run confirmed the bootstrap retry and the detail concurrency change: the session was ready on the first attempt with no `ERR_NETWORK_CHANGED` warning, and 200 details took 30s against 54s on `1.0.4`.
+
+Dataset check on the 110 record proxy run: 110 items, 110 unique job codes, 110 descriptions, 110 URLs, 110 company names, average 32.6 fields, 30 states. The `1.0.5` 200 record run: 200 items, 200 unique job codes, 200 descriptions averaging 2952 characters, 200 URLs, 33 fields.
 
 The platform build also confirmed `impit OK` and `chrome OK: 157.0.8103.38` during the Docker build.
 
