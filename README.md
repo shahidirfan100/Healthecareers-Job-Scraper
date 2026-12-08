@@ -1,220 +1,236 @@
-# Healthecareers Jobs Scraper
+## What does Healthecareers Jobs Scraper do?
 
-Collect healthcare job listings from Healthecareers into one dataset. Each record holds the job title, employer, location, classification, compensation signals, apply details, and the full description text. Use it for recruiting pipelines, market research, and employer tracking.
+Healthecareers is a US healthcare job board. This Actor collects its job listings into one dataset: give it a keyword and location, or a Healthecareers search URL, and it saves one record per job with the title, employer, location, classification, pay range, apply details, and the full description as plain text. Recruiters, healthcare market researchers, and employer-tracking teams use the output to fill a CRM or ATS, compare hiring volume across states and specialties, or feed a job board of their own.
 
-## What it collects
+## Why use Healthecareers Jobs Scraper?
 
-- Job identity: title, headline, job code, canonical URL, posting date, relative posting age.
-- Employer: name, profile link, logo and banner images.
-- Location: display location, city, state, country, latitude, longitude, remote flag.
-- Classification: profession, category, disciplines, specialties, and tag names.
-- Pay and apply: compensation range and unit, contract type, apply type, apply method, sponsored flag.
-- Description: the full posting converted to plain text.
+Reading Healthecareers search results by hand means paging through the board and copying each posting separately. This Actor walks the result pages and the detail pages, then writes one flat record per job.
 
-## Use cases
+- Returns the full posting as plain text, plus listing fields the search page does not show, such as latitude, longitude, logo and banner URLs, and the employer profile link.
+- Removes duplicates by job id, job code, and URL inside a run, so overlapping searches do not repeat a job.
+- Stops at whichever comes first, `results_wanted` saved jobs or `max_pages` pages read, so a run keeps to the volume you set.
+- Keeps a stable `jobCode` and `id` on each record, which lets you match repeat runs and spot reposted roles.
+- Accepts a Healthecareers search URL and reproduces that search, including category, sort order, and radius when the URL carries them.
+- Omits fields with no value instead of writing empty strings, and converts HTML descriptions to readable text.
 
-**Recruiting lists.** Pull open roles by specialty and region, then load them into a CRM or ATS.
+## How do you run Healthecareers Jobs Scraper?
 
-**Market research.** Compare hiring volume, pay ranges, and role mix across states and professions.
+1. Open the Actor in Apify Console.
+2. Keep the Keyword at `nurse` or enter your own, for example `physical therapist`.
+3. Optionally fill Location with a city, state, or region.
+4. Set Maximum number of jobs. The default is 20.
+5. Start the run and open the Output tab. The Overview table shows job title, company, location, posted age, profession, and URL; the full records are in the dataset.
 
-**Employer tracking.** Follow a health system or staffing group and watch where it adds roles.
+The smallest input that does something useful:
 
-**Job board feeds.** Feed a search portal or matching tool with normalized listing data.
+```json
+{
+  "keyword": "nurse"
+}
+```
 
-## Input parameters
+With the default settings that run saves 20 nurse jobs with full descriptions.
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `startUrl` | String | No | none | A Healthecareers search URL. When present, it drives the run and keyword and location are ignored. |
-| `keyword` | String | No | `nurse` | Search keyword such as nurse, physician, or therapist. Ignored when `startUrl` is set. |
-| `location` | String | No | none | City, state, or region filter. Ignored when `startUrl` is set. |
-| `results_wanted` | Integer | No | `20` | Maximum number of jobs to save. |
-| `max_pages` | Integer | No | `20` | Safety cap on search result pages to read. |
-| `collect_details` | Boolean | No | `true` | Fetch each job detail for the full description, employment types, and apply metadata. Turn it off for faster listing-only runs. |
-| `proxyConfiguration` | Object | No | `{"useApifyProxy": true}` | Proxy settings. Apify Proxy is on by default so runs can rotate addresses and collect full descriptions. |
+## What data does it return?
 
-### How the two search modes behave
+One record per job vacancy, written to the default dataset. A record can hold 34 fields, and any field the source does not supply is left out. Descriptions are plain text, not HTML, and the source timestamps are passed through unchanged.
 
-`startUrl` wins. If you supply it, the actor reads the keyword, location, and category from that URL and uses them alone. A keyword or location sent alongside the URL is ignored.
-
-Without a URL, the actor uses `keyword` and `location`. If all three search fields are empty, it runs the documented default keyword, `nurse`, which matches the input schema.
-
-## Output data
-
-| Field | Type | Description |
-|-------|------|-------------|
+| Field | Type | What it holds |
+|---|---|---|
 | `id` | String | Listing identifier. |
-| `jobCode` | String | Numeric job code from the source. |
+| `jobCode` | String | Numeric job code from Healthecareers. |
 | `title` | String | Job title. |
-| `headline` | String | Short listing summary. |
+| `headline` | String | Short summary from the listing. |
 | `url` | String | Canonical job URL. |
-| `postedDate` | String | Posting timestamp. |
+| `postedDate` | String | Posting timestamp as the source returns it. |
 | `postedDatePhrase` | String | Relative posting age, for example `1 week ago`. |
 | `companyId` | String | Employer identifier. |
 | `companyName` | String | Employer name. |
-| `companyProfileUrl` | String | Employer profile URL when available. |
-| `locationText` | String | Display location. |
+| `companyProfileUrl` | String | Employer profile page when one exists. |
+| `locationText` | String | Display location, for example `Chico, California`. |
 | `city` | String | Job city. |
-| `state` | String | State or region. |
-| `countryCode` | String | Country code. |
-| `latitude` | Number | Latitude when available. |
-| `longitude` | Number | Longitude when available. |
-| `profession` | String | Profession group. |
+| `state` | String | State code. |
+| `countryCode` | String | Country code, `USA` for US jobs. |
+| `latitude` | Number | Latitude. |
+| `longitude` | Number | Longitude. |
+| `profession` | String | Profession group, for example `Nurse Practitioner (NP)`. |
 | `category` | String | Assigned job category. |
-| `employmentTypes` | Array | Employment type labels. |
-| `disciplines` | Array | Discipline labels. |
-| `specialties` | Array | Specialty labels. |
-| `tags` | Array | Tag names only. |
+| `employmentTypes` | Array | Labels such as `Full-Time` when the employer supplies them. |
+| `disciplines` | Array | Discipline names. |
+| `specialties` | Array | Specialty names. |
+| `tags` | Array | Benefit and tag names without the tag IDs. |
 | `applyType` | String | Apply type label. |
 | `applyMethod` | String | Apply method label. |
-| `contractType` | String | Contract type label. |
-| `isRemote` | Boolean | Remote flag. |
+| `contractType` | String | The source's own contract label. |
+| `isRemote` | Boolean | Remote flag from the listing. |
 | `isSponsored` | Boolean | Sponsored listing flag. |
-| `hasCompensation` | Boolean | Whether pay information is present. |
-| `compensationMin` | Number | Minimum pay when available. |
-| `compensationMax` | Number | Maximum pay when available. |
-| `compensationUnit` | String | Pay unit when available. |
-| `descriptionText` | String | Full posting as plain text. |
-| `imageUrls` | Array | Direct image URLs. |
-| `source` | String | Source marker, `healthecareers`. |
+| `hasCompensation` | Boolean | Whether a pay range was published. |
+| `compensationMin` | Number | Bottom of the range, or `0` when none was published. |
+| `compensationMax` | Number | Top of the range, or `0` when none was published. |
+| `compensationUnit` | String | Pay unit, `Annually` or `Hourly` when set. |
+| `descriptionText` | String | The full posting as plain text. |
+| `imageUrls` | Array | Direct logo and banner image URLs. |
+| `source` | String | Always `healthecareers`. |
 
-Fields with no value are left out of the record instead of being saved as empty strings.
+## What inputs does it accept?
 
-## Example input
+| Parameter | Type | Default | What it does |
+|---|---|---|---|
+| `startUrl` | String | empty | A Healthecareers search URL. When set, it drives the run and keyword and location are ignored. |
+| `keyword` | String | `nurse` | Search term such as nurse, physician, or therapist. Ignored when `startUrl` is set. |
+| `location` | String | empty | City, state, or region filter. Ignored when `startUrl` is set. |
+| `results_wanted` | Integer | `20` | Maximum jobs to save. Must be 1 or more. |
+| `max_pages` | Integer | `20` | Maximum search result pages to read. Must be 1 or more. |
+| `collect_details` | Boolean | `true` | Fetch each job detail for the full description, employment types, and apply metadata. Turn it off for a faster listing-only run. |
+| `proxyConfiguration` | Object | `{"useApifyProxy": true}` | Proxy settings. Apify Proxy is on by default so large runs can describe every job. |
 
-### Keyword search
+A run ends when it reaches `results_wanted`, `max_pages`, or the last page of results, whichever happens first.
 
-```json
-{
-  "keyword": "nurse",
-  "location": "California",
-  "results_wanted": 20
-}
-```
+The input schema has no pay-range, remote-only, or date-posted filter, and no separate sort or radius field. Sort order and radius are honored when a `startUrl` carries them.
 
-### Search URL
+## Example runs
 
-```json
-{
-  "startUrl": "https://www.healthecareers.com/search-jobs/pharmacist",
-  "results_wanted": 50
-}
-```
-
-### Larger run with the default proxy
+Search a specialty in one state:
 
 ```json
 {
   "keyword": "physical therapist",
-  "results_wanted": 300,
-  "max_pages": 10,
-  "collect_details": true,
-  "proxyConfiguration": {
-    "useApifyProxy": true
-  }
+  "location": "Texas",
+  "results_wanted": 50
 }
 ```
 
-`useApifyProxy: true` is already the default, so the line can be omitted.
-
-## Sample output
+Reproduce a search you built on the site:
 
 ```json
 {
-  "id": "a9b8e8ed-dddf-42c4-9757-e74beda822bb",
-  "jobCode": "13638641",
-  "title": "NURSE ANETHETIST",
-  "headline": "STRENGTHEN YOUR SKILLS AS A CRNA IN ARMY MEDICINE",
-  "url": "https://www.healthecareers.com/job/nurse-anethetist/13638641",
-  "postedDate": "2026-10-31T07:11:56.427",
+  "startUrl": "https://www.healthecareers.com/search-jobs/pharmacist",
+  "results_wanted": 100
+}
+```
+
+Collect a larger set with full descriptions:
+
+```json
+{
+  "keyword": "nurse",
+  "results_wanted": 200,
+  "max_pages": 3,
+  "collect_details": true
+}
+```
+
+`useApifyProxy` is already the default, so that block does not need to name a proxy.
+
+## Sample output
+
+One real record from a 200-job nurse run, with `descriptionText` shortened here. The dataset holds the full text.
+
+```json
+{
+  "id": "184d25aa-93c1-4d11-af52-270359f73d74",
+  "jobCode": "13655117",
+  "title": "Nurse Practitioner",
+  "headline": "We are looking for a Nurse Practitioner to support our growing practice. The ideal candidate will have a cardio/vascular background and procedure experience (preferred but not required).",
+  "url": "https://www.healthecareers.com/job/nurse-practitioner/13655117",
+  "postedDate": "2026-11-26T09:50:30.857",
   "postedDatePhrase": "1 week ago",
-  "companyId": "9d681a9d-4532-e111-9386-0050569c0075",
-  "companyName": "U.S. Army Medical Recruiting Brigade",
-  "companyProfileUrl": "https://www.healthecareers.com/healthcare-employers/us-army-medical-recruiting-brigade/80200",
-  "locationText": "Nationwide",
-  "city": "Washington",
-  "state": "DC",
+  "companyId": "7f5b1a9d-4532-e111-9386-0050569c0075",
+  "companyName": "Cardiovascular Institute of San Diego",
+  "companyProfileUrl": "https://www.healthecareers.com/healthcare-employers/cardiovascular-institute-of-san-diego/66630",
+  "locationText": "Chico, California",
+  "city": "Chico",
+  "state": "CA",
   "countryCode": "USA",
-  "latitude": 38.9047,
-  "longitude": -77.0163,
-  "profession": "Certified Registered Nurse Anesthetist (CRNA)",
-  "category": "Certified Registered Nurse Anesthetist (CRNA)",
+  "latitude": 39.7578,
+  "longitude": -121.8161,
+  "profession": "Nurse Practitioner (NP)",
+  "category": "Cardiology",
   "employmentTypes": ["Full-Time"],
-  "disciplines": ["Certified Registered Nurse Anesthetist (CRNA)"],
-  "specialties": ["Certified Registered Nurse Anesthetist (CRNA)"],
-  "tags": ["Loan Assistance", "Paid Time Off", "Full-Time"],
+  "disciplines": ["Nurse Practitioner (NP)", "Cardiology"],
+  "specialties": ["Cardiology"],
+  "tags": ["Relocation Assistance", "401(K)", "Paid Time Off", "Health Insurance", "Full-Time", "Dental Insurance", "Vision Insurance"],
   "applyType": "Resume",
   "applyMethod": "Resume",
   "contractType": "VALUE_BASED",
   "isRemote": false,
-  "isSponsored": true,
-  "hasCompensation": false,
-  "compensationMin": 0,
-  "compensationMax": 0,
-  "descriptionText": "STRENGTHEN YOUR SKILLS AS A CRNA IN ARMY MEDICINE If you are looking to pursue a career in nursing that combines science with patient care...",
-  "imageUrls": [
-    "https://media.healthecareers.com/wp-content/uploads/2023/11/30221144/US-army-new-logo.png",
-    "https://media.healthecareers.com/wp-content/uploads/2023/11/30221143/us-army-new-banner.png.webp"
-  ],
+  "isSponsored": false,
+  "hasCompensation": true,
+  "compensationMin": 125000,
+  "compensationMax": 150000,
+  "compensationUnit": "Annually",
+  "descriptionText": "Schedule: Monday- Thursday (4/days 8 hours, work week) Pay range $125,000-150,000 per year Company: Heart and Vascular Centers of America Job description: We are looking for a Nurse Practitioner to support our growing practice...",
+  "imageUrls": ["https://media.healthecareers.com/wp-content/uploads/2022/02/11225847/logo-4.png"],
   "source": "healthecareers"
 }
 ```
 
-## Large runs and full descriptions
+## What affects the results?
 
-Full descriptions come from one request per job. The site limits how many requests one address can make before it asks for a captcha, so the actor handles volume in two ways:
+Descriptions need one request per job. The search response carries no description field, so the Actor fetches each detail page separately, and Healthecareers limits how many detail requests one address can make before it answers with a captcha.
 
-- Apify Proxy is on by default. The actor switches address every 35 requests, and a 200 job run collected 200 descriptions with zero skips.
-- If you set `proxyConfiguration` to `{}`, it enriches the first 40 jobs and saves the rest with listing data. The run still finishes and returns every job it found.
+- With Apify Proxy, the default, the Actor works from rotating addresses and can describe every job in the run. A 200-job nurse run saved 200 records with 200 descriptions and no skips.
+- Without a proxy, descriptions stop after about 40 jobs. Those records still carry every listing field, and the run finishes normally.
 
-There is no bulk description endpoint. The list API omits descriptions, the search cards carry short snippets, and the RSS feed carries only company and location. Each full description needs its own detail request.
+Optional fields appear only when the employer published the data. In the same 200-job run, 164 records had employment types and image URLs, 164 had an employer profile link, 45 had a pay range, and every record had a description and tags.
 
-## Export formats
+Compensation is reported as posted. Jobs without a published range still carry `compensationMin` and `compensationMax`, both `0`, and no `compensationUnit`; check `hasCompensation` before reading the numbers.
 
-- JSON for APIs and internal tools
-- CSV for spreadsheets
-- Excel for reporting
+`contractType` is the source's own label. That run contained `VALUE_BASED`, `NURSING_ALLIED`, `PPA`, `PROMO`, and `SLOTPlus`, so treat it as a Healthecareers category rather than a normalized contract type. Use `employmentTypes` for values such as `Full-Time`.
 
-## Integrations
+Duplicates inside one run are removed by `id`, `jobCode`, or `url`. The same vacancy can still appear in two separate runs, so deduplicate on `jobCode` when you merge datasets.
 
-Send the dataset to Google Sheets for recruiter dashboards, Airtable for searchable hiring tables, Make or Zapier for automated follow-up, or a webhook for your own systems.
+A block with nothing saved fails the run with an error instead of writing an empty dataset. A search that matches no jobs finishes with an empty dataset.
 
-## FAQ
+## How do you export or connect the data?
 
-### Does a start URL override keyword and location?
+Every run writes to an Apify dataset. Download it as JSON, CSV, or Excel from the Output tab, or read it through the [Apify API](https://docs.apify.com/api/v2). The Overview tab shows job title, company, location, posted age, profession, and URL.
 
-Yes. A supplied `startUrl` runs alone. Keyword and location are read from the URL and any separate keyword or location values are ignored.
+Connect the dataset to Google Sheets, Airtable, Make, Zapier, or a webhook from Apify Console when you want the data to move on its own.
 
-### Why are some descriptions missing on a large run?
+## Frequently asked questions
 
-The site throttles detail requests per address. Enable a rotating proxy to collect descriptions for more jobs. The listing fields are still complete.
+### Does the start URL override keyword and location?
 
-### Is duplicate data removed?
+Yes. A supplied `startUrl` runs on its own. The Actor reads the keyword, location, category, page, sort, and radius from the URL and ignores separate keyword or location values.
 
-Yes. Jobs are deduplicated by identifier within a run.
+### How do I collect more than 20 jobs?
+
+Raise `results_wanted`. Also raise `max_pages` when your target is larger than 20 pages of 100 results, because the run stops at whichever cap it reaches first.
+
+### Why are some descriptions missing?
+
+The site throttles detail requests per address. Without a proxy, the Actor describes about 40 jobs and saves the rest with listing fields only. Enable Apify Proxy, the default, to describe every job.
+
+### Does the Actor remove duplicate jobs?
+
+Within a run, yes, by job id, job code, and URL. Across runs it does not, so match on `jobCode` when you combine datasets.
+
+### Why is compensation empty on some records?
+
+The employer posted no pay range. `hasCompensation` is `false` and both range fields are `0`. In a 200-job nurse run, 45 jobs had a range.
+
+### Can I filter for remote jobs or a pay range?
+
+The input schema has no such filter. Collect the search you want, then filter on `isRemote`, `hasCompensation`, `compensationMin`, and `compensationMax` after the run.
 
 ### Are empty fields included?
 
-No. Fields with no value are omitted, so the output stays readable.
+No. A field with no value is left out of the record, so each record carries only the data the source supplied.
 
-### Can I run without a proxy?
+## Related Actors
 
-Yes. Set `proxyConfiguration` to `{}`. Runs under a few dozen jobs complete without one. Above that, full descriptions stop at about 40 jobs and the rest are saved with listing data.
+More job-board scrapers from the same Apify account:
 
-### Is `INPUT.json` used in production?
-
-No. Local runs read `storage/key_value_stores/default/INPUT.json`. Platform runs use the input submitted through the Apify Console or API.
+- [Nurse.com Jobs Scraper](https://apify.com/just_martin/nurse-com-jobs-scraper) collects nursing job listings from Nurse.com, with pay, shift, and qualification fields.
+- [SimplyHired Jobs Scraper](https://apify.com/just_martin/simplyhired-scraper) collects public job listings from SimplyHired by keyword, location, or a prepared search URL.
+- [ZipRecruiter Jobs Scraper](https://apify.com/just_martin/ziprecruiter-jobs-scraper) collects job listings from ZipRecruiter, including compensation, work style, and apply links.
+- [Fast LinkedIn Job Scraper](https://apify.com/just_martin/fast-linkedin-job-scraper) collects public job listings from LinkedIn for hiring research and job market analysis.
 
 ## Support
 
-For issues or feature requests, use the Apify Console support channels.
-
-### Resources
-
-- [Apify Documentation](https://docs.apify.com/)
-- [Apify API Reference](https://docs.apify.com/api/v2)
-- [Apify Scheduling](https://docs.apify.com/platform/schedules)
+For issues or feature requests, use the contact options on the Actor page in Apify Console.
 
 ## Legal notice
 
-Use this actor in line with the website terms and applicable law. You are responsible for how you collect and use the data.
+Use this Actor in line with the [Healthecareers terms of service](https://www.healthecareers.com/) and applicable law. You are responsible for how you collect and use the data.
