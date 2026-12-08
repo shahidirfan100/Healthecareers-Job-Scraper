@@ -7,8 +7,9 @@ const LIST_PATH = '/api/jobs';
 const DETAIL_PATH = '/api/jobs/job-details';
 const SITE_CODE = 'hecc';
 const PAGE_SIZE = 100;
-const DETAIL_CONCURRENCY = 3;
+const DETAIL_CONCURRENCY = 5;
 const MAX_REQUEST_ATTEMPTS = 4;
+const MAX_BOOTSTRAP_ATTEMPTS = 3;
 const MAX_SESSION_REFRESHES = 12;
 const PROXY_ROTATION_BUDGET = 35;
 const DETAIL_BUDGET_WITHOUT_PROXY = 40;
@@ -28,6 +29,11 @@ function sleep(ms) {
     return new Promise((resolve) => {
         setTimeout(resolve, ms);
     });
+}
+
+// Playwright and impit errors carry a multi-line "Call log"; only the first line is useful.
+function firstLine(message) {
+    return String(message || '').split('\n')[0].trim();
 }
 
 function stripHtml(html) {
@@ -363,13 +369,7 @@ async function run() {
             await rotating;
             return;
         }
-        rotating = (async () => {
-            proxySession += 1;
-            currentProxyUrl = await proxyConfiguration.newUrl(`hc_${Date.now().toString(36)}_${proxySession}`);
-            client = createClient(cookieHeader);
-            requestsOnProxy = 0;
-            log.info(`Rotated to proxy session ${proxySession}`);
-        })();
+        rotating = rotateProxySession();
         try {
             await rotating;
         } finally {
@@ -430,7 +430,25 @@ async function run() {
         if (context) await context.close().catch(() => {});
         context = undefined;
         page = undefined;
+        await ensureBrowser();
         await createContext();
+    }
+
+    // A browser bound to a replaced proxy session cannot retry past a blocked address.
+    async function reopenBrowserOnCurrentProxy() {
+        if (browser) await browser.close().catch(() => {});
+        browser = undefined;
+        context = undefined;
+        page = undefined;
+        await ensureBrowser();
+    }
+
+    async function rotateProxySession(reason) {
+        proxySession += 1;
+        currentProxyUrl = await proxyConfiguration.newUrl(`hc_${Date.now().toString(36)}_${proxySession}`);
+        client = createClient(cookieHeader);
+        requestsOnProxy = 0;
+        log.info(`Rotated to proxy session ${proxySession}${reason ? ` | ${reason}` : ''}`);
     }
 
     async function waitForJsonPage(timeoutMs) {
@@ -461,15 +479,12 @@ async function run() {
         sessionRefreshes += 1;
         if (canRotateProxy && browser && browserProxyUrl !== currentProxyUrl) {
             log.info('Reopening browser with the current proxy session');
-            await browser.close().catch(() => {});
-            browser = undefined;
-            context = undefined;
-            page = undefined;
+            await reopenBrowserOnCurrentProxy();
         }
-        await ensureBrowser();
-        if (!context) await createContext();
 
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        for (let attempt = 0; attempt < MAX_BOOTSTRAP_ATTEMPTS; attempt += 1) {
+            await ensureBrowser();
+            if (!context) await createContext();
             try {
                 const bootstrapUrl = `${BASE_URL}${LIST_PATH}?siteCode=${SITE_CODE}&pg=1&ps=1&_=${Date.now()}`;
                 await page.goto(bootstrapUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -485,8 +500,16 @@ async function run() {
                 log.info(`Session ready | refresh=${sessionRefreshes}`);
                 return;
             } catch (error) {
-                log.warning(`Session bootstrap attempt ${attempt + 1} failed: ${error.message}`);
-                await resetPage();
+                log.warning(`Session bootstrap attempt ${attempt + 1} failed: ${firstLine(error.message)}`);
+                if (attempt + 1 >= MAX_BOOTSTRAP_ATTEMPTS) break;
+                // A dropped connection clears on a fresh page; a captcha'd address only clears on a fresh proxy session.
+                const transient = /net::ERR_|Target closed|Execution context was destroyed/i.test(String(error.message));
+                if (!transient && canRotateProxy && proxyConfiguration) {
+                    await rotateProxySession('session bootstrap');
+                    await reopenBrowserOnCurrentProxy();
+                } else {
+                    await resetPage();
+                }
             }
         }
         throw new Error('Could not establish a Healthecareers session');
@@ -495,6 +518,10 @@ async function run() {
     async function fetchJsonViaBrowser(url) {
         if (!page) return null;
         try {
+            // The in-page fetch inherits the page origin; an about:blank page cannot reach the API.
+            if (!page.url().startsWith(BASE_URL)) {
+                await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            }
             const result = await page.evaluate(async (target) => {
                 const response = await fetch(target, { headers: { accept: 'application/json' } });
                 return { status: response.status, body: await response.text() };
@@ -502,7 +529,7 @@ async function run() {
             if (result.status === 200 && result.body.trim().startsWith('{')) return JSON.parse(result.body);
             log.warning(`Browser fallback returned HTTP ${result.status}`);
         } catch (error) {
-            log.warning(`Browser fallback failed: ${error.message}`);
+            log.warning(`Browser fallback failed: ${firstLine(error.message)}`);
         }
         return null;
     }
@@ -557,7 +584,7 @@ async function run() {
                 return null;
             } catch (error) {
                 const delay = retryDelayMs(attempt);
-                log.warning(`Request error (${error.message}); retrying in ${Math.round(delay / 1000)}s`);
+                log.warning(`Request error (${firstLine(error.message)}); retrying in ${Math.round(delay / 1000)}s`);
                 await sleep(delay);
             }
         }
@@ -673,7 +700,7 @@ await Actor.init();
 try {
     await run();
 } catch (error) {
-    log.error(`Run failed: ${error.message}`, { stack: error.stack });
+    log.error(`Run failed: ${firstLine(error.message)}`, { stack: error.stack });
     await Actor.exit({ exitCode: 1 });
 }
 
