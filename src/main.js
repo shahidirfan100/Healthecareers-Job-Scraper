@@ -410,10 +410,10 @@ async function run() {
         try {
             browser = await chromium.launch({ ...launchOptions, channel: 'chrome' });
         } catch (error) {
-            log.warning(`System Chrome unavailable (${error.message}). Using the bundled Chromium build.`);
+            log.debug(`System Chrome unavailable (${firstLine(error.message)}). Using the bundled Chromium build.`);
             browser = await chromium.launch(launchOptions);
         }
-        log.info(`Browser ready | ${browser.version()}`);
+        log.debug(`Browser ready | ${browser.version()}`);
         browserProxyUrl = currentProxyUrl;
     }
 
@@ -448,7 +448,27 @@ async function run() {
         currentProxyUrl = await proxyConfiguration.newUrl(`hc_${Date.now().toString(36)}_${proxySession}`);
         client = createClient(cookieHeader);
         requestsOnProxy = 0;
-        log.info(`Rotated to proxy session ${proxySession}${reason ? ` | ${reason}` : ''}`);
+        log.debug(`Rotated proxy session ${proxySession}${reason ? ` | ${reason}` : ''}`);
+    }
+
+    // A new proxy tunnel can drop the first navigation with ERR_NETWORK_CHANGED,
+    // so retry the same page before tearing anything down.
+    async function navigate(url) {
+        let lastError;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+                await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                return;
+            } catch (error) {
+                lastError = error;
+                if (!/net::ERR_(NETWORK_CHANGED|CONNECTION|TIMED_OUT|ABORTED|EMPTY_RESPONSE)/i.test(String(error.message))) {
+                    throw error;
+                }
+                log.debug(`Navigation attempt ${attempt + 1}: ${firstLine(error.message)}`);
+                if (attempt < 2) await sleep(400 * (attempt + 1));
+            }
+        }
+        throw lastError;
     }
 
     async function waitForJsonPage(timeoutMs) {
@@ -458,10 +478,10 @@ async function run() {
                 const text = await page.evaluate(() => document.body?.innerText || '');
                 if (text.trim().startsWith('{') && text.length > 2) return text;
                 if (/captcha|verify you are (a )?human/i.test(text)) {
-                    throw new Error('WAF captcha on this IP; use a proxy or wait for the rate window to reset');
+                    throw new Error('the site answered with a captcha challenge');
                 }
                 if (/403 Forbidden|Access Denied/i.test(text)) {
-                    throw new Error('target returned 403 Forbidden; a US proxy is likely required');
+                    throw new Error('the site answered with 403 Forbidden');
                 }
             } catch (error) {
                 // Navigation during the challenge destroys the execution context; keep polling.
@@ -478,7 +498,7 @@ async function run() {
         }
         sessionRefreshes += 1;
         if (canRotateProxy && browser && browserProxyUrl !== currentProxyUrl) {
-            log.info('Reopening browser with the current proxy session');
+            log.debug('Reopening the browser on the current proxy session');
             await reopenBrowserOnCurrentProxy();
         }
 
@@ -487,7 +507,7 @@ async function run() {
             if (!context) await createContext();
             try {
                 const bootstrapUrl = `${BASE_URL}${LIST_PATH}?siteCode=${SITE_CODE}&pg=1&ps=1&_=${Date.now()}`;
-                await page.goto(bootstrapUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                await navigate(bootstrapUrl);
                 const json = await waitForJsonPage(CHALLENGE_TIMEOUT_MS);
                 if (!json) throw new Error('challenge did not resolve');
 
@@ -497,10 +517,10 @@ async function run() {
                 cookieHeader = issueCookieHeader;
                 client = createClient(cookieHeader);
                 requestsOnProxy = 0;
-                log.info(`Session ready | refresh=${sessionRefreshes}`);
+                log.debug(`Session ready | refresh=${sessionRefreshes}`);
                 return;
             } catch (error) {
-                log.warning(`Session bootstrap attempt ${attempt + 1} failed: ${firstLine(error.message)}`);
+                log.debug(`Session bootstrap attempt ${attempt + 1} failed: ${firstLine(error.message)}`);
                 if (attempt + 1 >= MAX_BOOTSTRAP_ATTEMPTS) break;
                 // A dropped connection clears on a fresh page; a captcha'd address only clears on a fresh proxy session.
                 const transient = /net::ERR_|Target closed|Execution context was destroyed/i.test(String(error.message));
@@ -520,16 +540,16 @@ async function run() {
         try {
             // The in-page fetch inherits the page origin; an about:blank page cannot reach the API.
             if (!page.url().startsWith(BASE_URL)) {
-                await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                await navigate(url);
             }
             const result = await page.evaluate(async (target) => {
                 const response = await fetch(target, { headers: { accept: 'application/json' } });
                 return { status: response.status, body: await response.text() };
             }, url);
             if (result.status === 200 && result.body.trim().startsWith('{')) return JSON.parse(result.body);
-            log.warning(`Browser fallback returned HTTP ${result.status}`);
+            log.debug(`Browser fallback returned HTTP ${result.status}`);
         } catch (error) {
-            log.warning(`Browser fallback failed: ${firstLine(error.message)}`);
+            log.debug(`Browser fallback failed: ${firstLine(error.message)}`);
         }
         return null;
     }
@@ -549,12 +569,12 @@ async function run() {
 
                 if (isWafCaptcha(status, response.headers)) {
                     if (canRotateProxy) {
-                        log.warning('WAF captcha; rotating proxy session');
+                        log.debug('Site challenge; retrying from another address');
                         requestsOnProxy = PROXY_ROTATION_BUDGET;
                         await rotateProxyIfNeeded();
                         continue;
                     }
-                    log.warning(`WAF captcha on this IP during ${kind} request; stopping ${kind} requests`);
+                    log.warning(`The site asked for a captcha during ${kind} requests; stopping them for this run`);
                     if (kind === 'detail') detailsBlocked = true;
                     wafCaptcha = true;
                     return null;
@@ -562,11 +582,11 @@ async function run() {
 
                 // 202 and 403 are how the AWS WAF challenge and block surface for this API.
                 if (status === 202 || status === 403) {
-                    log.warning(`WAF response ${status}; refreshing session`);
+                    log.debug(`Site challenge response ${status}; refreshing session`);
                     try {
                         await refreshSession();
                     } catch (error) {
-                        log.warning(`Session refresh failed: ${error.message}`);
+                        log.debug(`Session refresh failed: ${firstLine(error.message)}`);
                         wafCaptcha = true;
                         return null;
                     }
@@ -575,16 +595,16 @@ async function run() {
 
                 if (isRetryableStatus(status)) {
                     const delay = retryDelayMs(attempt, response.headers);
-                    log.warning(`HTTP ${status}; retrying in ${Math.round(delay / 1000)}s`);
+                    log.debug(`HTTP ${status}; retrying in ${Math.round(delay / 1000)}s`);
                     await sleep(delay);
                     continue;
                 }
 
-                log.warning(`Request rejected with HTTP ${status}`);
+                log.debug(`Request rejected with HTTP ${status}`);
                 return null;
             } catch (error) {
                 const delay = retryDelayMs(attempt);
-                log.warning(`Request error (${firstLine(error.message)}); retrying in ${Math.round(delay / 1000)}s`);
+                log.debug(`Request error (${firstLine(error.message)}); retrying in ${Math.round(delay / 1000)}s`);
                 await sleep(delay);
             }
         }
@@ -593,11 +613,10 @@ async function run() {
 
     async function fetchDetails(jobCode) {
         if (!collectDetails || detailsBlocked || detailBudgetReached || !jobCode) return undefined;
-        // About 48 requests per IP per rate window trigger a captcha, so stop before it
-        // unless a rotating proxy can provide a fresh IP.
+        // About 48 requests per address per rate window trigger a captcha, so stop before it.
         if (!canRotateProxy && detailRequests >= DETAIL_BUDGET_WITHOUT_PROXY) {
             detailBudgetReached = true;
-            log.warning(`Detail budget (${DETAIL_BUDGET_WITHOUT_PROXY}) reached without a rotating proxy; remaining jobs are saved without descriptions`);
+            log.warning(`Description budget (${DETAIL_BUDGET_WITHOUT_PROXY}) reached; remaining jobs are saved with listing data only`);
             return undefined;
         }
         detailRequests += 1;
