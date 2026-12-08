@@ -220,12 +220,12 @@ No. A field with no value is left out of the record, so each record carries only
 
 ## Related Actors
 
-More job-board scrapers from the same Apify account:
+More healthcare and job scrapers from the same Apify profile:
 
-- [Nurse.com Jobs Scraper](https://apify.com/just_martin/nurse-com-jobs-scraper) collects nursing job listings from Nurse.com, with pay, shift, and qualification fields.
-- [SimplyHired Jobs Scraper](https://apify.com/just_martin/simplyhired-scraper) collects public job listings from SimplyHired by keyword, location, or a prepared search URL.
-- [ZipRecruiter Jobs Scraper](https://apify.com/just_martin/ziprecruiter-jobs-scraper) collects job listings from ZipRecruiter, including compensation, work style, and apply links.
-- [Fast LinkedIn Job Scraper](https://apify.com/just_martin/fast-linkedin-job-scraper) collects public job listings from LinkedIn for hiring research and job market analysis.
+- [Nurse.com Jobs Scraper](https://apify.com/shahidirfan/nurse-com-jobs-scraper) collects nursing job listings from Nurse.com, with titles, locations, salary ranges, and requirements.
+- [PracticeLink Job Scraper](https://apify.com/shahidirfan/PracticeLink-Job-Scraper) collects physician and healthcare job listings from PracticeLink.
+- [NHS UK Jobs Scraper](https://apify.com/shahidirfan/NHS-UK-jobs-Scraper) collects vacancies from the UK's official health job board.
+- [SimplyHired Job Scraper](https://apify.com/shahidirfan/Simplyhired-Job-Scraper) collects job titles, salaries, and company details from SimplyHired.
 
 ## Support
 
